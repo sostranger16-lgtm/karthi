@@ -10,13 +10,23 @@ import {
   GraduationCap,
   LayoutDashboard,
   LogOut,
+  MailCheck,
   Menu,
   MessageSquareCode,
+  RefreshCw,
   UserCircle2,
   X,
 } from 'lucide-react';
 import {
   auth,
+  checkGoogleRedirectResult,
+  getFriendlyAuthError,
+  registerWithEmail,
+  resendVerificationEmail,
+  sendResetPasswordEmail,
+  signInWithEmail,
+  signInWithGoogleBasic,
+  signInWithGoogleRedirect,
   signInWithGoogleWorkspace,
   signOutUser,
 } from './lib/firebase.ts';
@@ -89,8 +99,10 @@ function DashboardShell() {
 
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
 
   const [activePage, setActivePage] = useState<DashboardPage>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -132,12 +144,18 @@ function DashboardShell() {
   }, []);
 
   useEffect(() => {
+    checkGoogleRedirectResult().catch((err) => {
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
+    });
+
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
+      setEmailVerified(Boolean(currentUser?.emailVerified));
       setIsCheckingAuth(false);
-      if (currentUser) {
+      if (currentUser && currentUser.emailVerified) {
         fetchStudentWorkspace(currentUser);
-      } else {
+      } else if (!currentUser) {
         setProfile(null);
         setSkills([]);
         setCourses([]);
@@ -155,7 +173,6 @@ function DashboardShell() {
     [profile, skills, courses, projects, interviews]
   );
 
-  // Sync public QR card whenever core summary changes
   useEffect(() => {
     if (!profile) return;
     const topSkills = [...skills]
@@ -167,16 +184,66 @@ function DashboardShell() {
     });
   }, [profile, skills, projects.length, courses.length, readinessScore]);
 
-  const handleSignIn = async () => {
+  const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
-      await signInWithGoogleWorkspace();
+      await signInWithGoogleBasic();
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      setAuthNotice('Sign-in was cancelled or pop-ups were blocked. Please allow pop-ups and try again.');
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
     } finally {
       setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      console.error('Google Redirect Sign-In failed:', err);
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      await signInWithEmail(email, password);
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleEmailRegister = async (fullName: string, email: string, password: string) => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      await registerWithEmail(fullName, email, password);
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleForgotPassword = async (email: string) => {
+    setAuthNotice(null);
+    try {
+      await sendResetPasswordEmail(email);
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthNotice(friendly.message);
     }
   };
 
@@ -220,7 +287,73 @@ function DashboardShell() {
 
   if (!user) {
     return (
-      <SignedOutLanding onSignIn={handleSignIn} isSigningIn={isSigningIn} notice={authNotice} />
+      <SignedOutLanding
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleRedirectSignIn={handleGoogleRedirectSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailRegister={handleEmailRegister}
+        onForgotPassword={handleForgotPassword}
+        isSigningIn={isSigningIn}
+        notice={authNotice}
+      />
+    );
+  }
+
+  if (!emailVerified) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+            <MailCheck className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Verify Your Email Address</h2>
+            <p className="text-sm text-slate-600 mt-2">
+              We sent a verification link to <strong className="text-slate-900">{user.email}</strong>. Click the link in your inbox, then click Refresh below to enter your dashboard.
+            </p>
+          </div>
+          {verifyNotice && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-800">
+              {verifyNotice}
+            </div>
+          )}
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={async () => {
+                await user.reload();
+                if (auth.currentUser?.emailVerified) {
+                  setEmailVerified(true);
+                  fetchStudentWorkspace(auth.currentUser);
+                } else {
+                  setVerifyNotice('Still waiting for verification. Please check your inbox or spam folder.');
+                }
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-violet-600 rounded-xl cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              I’ve Verified — Continue
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await resendVerificationEmail();
+                setVerifyNotice('Verification email sent again.');
+              }}
+              className="w-full px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+            >
+              Resend Verification Email
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full px-4 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Sign Out & Use Another Account
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
